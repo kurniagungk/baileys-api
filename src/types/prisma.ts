@@ -4,7 +4,7 @@ import type Long from "long";
 type TransformPrisma<T, TransformObject> = T extends Long
 	? number
 	: T extends Uint8Array
-		? Buffer
+		? Buffer<ArrayBuffer>
 		: T extends bigint
 			? number
 			: T extends null
