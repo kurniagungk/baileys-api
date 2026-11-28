@@ -47,7 +47,7 @@
 		"@hapi/boom": "^10.0.1",
 		"@prisma/client": "^6.19.3",
 		"axios": "^1.21.1",
-		"baileys": "^7.0.0-rc14",
+		"baileys": "7.0.0-rc14",
 		"cors": "^2.8.6",
 		"dotenv": "^16.6.1",
 		"express": "^4.22.3",
