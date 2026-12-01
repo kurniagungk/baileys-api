@@ -2,7 +2,7 @@ import makeWASocket, {
 	DisconnectReason,
 	isJidBroadcast,
 	makeCacheableSignalKeyStore,
-	fetchLatestBaileysVersion,
+	fetchLatestWaWebVersion,
 } from "baileys";
 import type { ConnectionState, SocketConfig, WASocket, proto } from "baileys";
 import { Store, useSession } from "./store";
@@ -48,7 +48,7 @@ class WhatsappService {
 
 	private async init() {
 		if (!WhatsappService.whatsappVersion) {
-			WhatsappService.whatsappVersion = await fetchLatestBaileysVersion();
+			WhatsappService.whatsappVersion = await fetchLatestWaWebVersion();
 		}
 
 		const storedSessions = await prisma.session.findMany({
@@ -156,7 +156,7 @@ class WhatsappService {
 						res.status(500).json({ error: "Unable to create session" });
 					res.end();
 				}
-				destroy(doNotReconnect);
+				destroy(false);
 				return;
 			}
 
