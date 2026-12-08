@@ -73,10 +73,10 @@ export default function groupMetadataHandler(sessionId: string, event: BaileysEv
 		participants,
 	}) => {
 		try {
-			const metadata = ((await model.findFirst({
+			const metadata = (await model.findFirst({
 				select: { participants: true },
 				where: { id, sessionId },
-			})) || []) as { participants: any[] } | null;
+			})) as { participants: any[] } | null;
 
 			if (!metadata) {
 				return logger.info(
@@ -117,11 +117,11 @@ export default function groupMetadataHandler(sessionId: string, event: BaileysEv
 			}
 
 			const processedParticipants = transformPrisma({ participants: metadata.participants });
-			await model.update({
-				select: { pkId: true },
+			const { count } = await model.updateMany({
 				data: processedParticipants,
-				where: { sessionId_id: { id, sessionId } },
+				where: { id, sessionId },
 			});
+			if (!count) return;
 			emitEvent("group-participants.update", sessionId, {
 				groupId: id,
 				action,

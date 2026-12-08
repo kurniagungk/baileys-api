@@ -3,7 +3,22 @@ import { jidNormalizedUser, toNumber } from "baileys";
 import type { BaileysEventHandler, MakeTransformedPrisma } from "@/types";
 import { transformPrisma, logger, emitEvent, resetUnreadCount } from "@/utils";
 import { prisma } from "@/config/database";
-import type { Message } from "@prisma/client";
+import { Prisma, type Message } from "@prisma/client";
+
+const messageFields = Prisma.dmmf.datamodel.models
+	.find(({ name }) => name === "Message")!.fields;
+
+function transformMessage(data: Partial<proto.IWebMessageInfo>): MakeTransformedPrisma<Message> {
+	const transformed = transformPrisma(data);
+	return Object.fromEntries(
+		messageFields
+			.filter(({ name }) => Object.prototype.hasOwnProperty.call(transformed, name))
+			.map(({ name, type }) => {
+				const value = transformed[name as keyof typeof transformed];
+				return [name, type === "Json" ? JSON.parse(JSON.stringify(value)) : value];
+			}),
+	) as MakeTransformedPrisma<Message>;
+}
 
 const getKeyAuthor = (key: WAMessageKey | undefined | null) =>
 	(key?.fromMe ? "me" : key?.participant || key?.remoteJid) || "";
@@ -18,7 +33,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 				if (isLatest) await tx.message.deleteMany({ where: { sessionId } });
 
 				const processedMessages = messages.map((message) => ({
-					...(transformPrisma(message) as MakeTransformedPrisma<Message>),
+					...transformMessage(message),
 					remoteJid: message.key.remoteJid!,
 					id: message.key.id!,
 					sessionId,
@@ -49,7 +64,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 				for (const message of messages) {
 					try {
 						const jid = jidNormalizedUser(message.key.remoteJid!);
-						const data = transformPrisma(message) as MakeTransformedPrisma<Message>;
+						const data = transformMessage(message);
 
 						await model.upsert({
 							select: { pkId: true },
@@ -126,7 +141,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 					});
 
 					const processedMessage = {
-						...(transformPrisma(data) as MakeTransformedPrisma<Message>),
+							...transformMessage(data),
 						id: data.key.id,
 						remoteJid: data.key.remoteJid,
 						sessionId,
@@ -137,7 +152,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 					});
 
 					// Gunakan utilitas agar tidak duplikat kode
-					await resetUnreadCount(sessionId, data.key.remoteJid);
+					await resetUnreadCount(sessionId, data.key.remoteJid, tx.chat);
 
 					emitEvent("messages.update", sessionId, { messages: processedMessage });
 				});
@@ -210,7 +225,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 
 					await tx.message.update({
 						select: { pkId: true },
-						data: transformPrisma({ userReceipt: userReceipt }),
+						data: transformMessage({ userReceipt }),
 						where: {
 							sessionId_remoteJid_id: {
 								id: key.id!,
@@ -244,7 +259,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 					});
 					if (!message) {
 						return logger.debug(
-							{ update },
+							{ key, reaction },
 							"Got reaction update for non existent message",
 						);
 					}
@@ -257,7 +272,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 					if (reaction.text) reactions.push(reaction);
 					await tx.message.update({
 						select: { pkId: true },
-						data: transformPrisma({ reactions: reactions }),
+						data: transformMessage({ reactions }),
 						where: {
 							sessionId_remoteJid_id: {
 								id: key.id!,

@@ -251,7 +251,6 @@ class WhatsappService {
 		const { version } = WhatsappService.whatsappVersion;
 
 		const socket = makeWASocket({
-			printQRInTerminal: pairingCode ? false : true, // Disable QR print for pairing code
 			keepAliveIntervalMs: 30000,
 			defaultQueryTimeoutMs: undefined,
 			connectTimeoutMs: 60000,

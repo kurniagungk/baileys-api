@@ -28,11 +28,9 @@ export function transformPrisma<T extends Record<string, any>>(
 }
 
 /** Reset unreadCount chat menjadi 0 */
-export async function resetUnreadCount(sessionId: string, jid: string) {
-	await prisma.chat.update({
-		where: {
-			sessionId_id: { sessionId, id: jid },
-		},
+export async function resetUnreadCount(sessionId: string, jid: string, chat = prisma.chat) {
+	await chat.updateMany({
+		where: { sessionId, id: jid },
 		data: { unreadCount: 0 },
 	});
 }
