@@ -90,12 +90,9 @@ export async function useSession(sessionId: string): Promise<{
 
 		await withRowLock(lockKey, async () => {
 			try {
-				await model.delete({
-					select: { pkId: true },
-					where: { sessionId_id: { id: fixedId, sessionId } },
-				});
+				await model.deleteMany({ where: { sessionId, id: fixedId } });
 			} catch (e) {
-				logger.error(e, "An error occured during session delete");
+				logger.error(e, "An error occurred during session delete");
 			}
 		});
 	};
