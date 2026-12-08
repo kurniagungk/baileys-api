@@ -15,7 +15,7 @@ import { toDataURL } from "qrcode";
 import type { WebSocket as WebSocketType } from "ws";
 import env from "@/config/env";
 
-export type Session = WASocket & {
+export type Session = Omit<WASocket, "destroy"> & {
 	destroy: () => Promise<void>;
 	store: Store;
 	waStatus?: WAStatus;
@@ -122,7 +122,7 @@ class WhatsappService {
 			} finally {
 				if (!logout) {
 					try {
-						socket.end(undefined);
+						await socket.end(undefined);
 					} catch (e: Error | unknown) {
 						logger.warn(
 							{ session: sessionId, error: e instanceof Error ? e.message : String(e) },
@@ -243,7 +243,7 @@ class WhatsappService {
 				? handleSSEConnectionUpdate
 				: handleNormalConnectionUpdate;
 
-		const { state, saveCreds, deleteAllSessionData } = await useSession(sessionId);
+		const { state, saveCreds } = await useSession(sessionId);
 
 		if (!WhatsappService.whatsappVersion) {
 			throw new Error("WhatsApp version not initialized");
@@ -331,40 +331,6 @@ class WhatsappService {
 			connectionState = update;
 			const { connection } = update;
 
-			// Handle "Bad MAC" and other critical cryptographic errors
-			if (update.lastDisconnect?.error) {
-				const errorMessage =
-					update.lastDisconnect.error?.message ||
-					update.lastDisconnect.error?.toString() ||
-					"";
-				const isBadMacError = errorMessage.includes("Bad MAC");
-
-				if (isBadMacError) {
-					logger.error(
-						{ session: sessionId, error: errorMessage },
-						"Bad MAC error detected in connection update - deleting session from database",
-					);
-					try {
-						// Hapus semua data session terkait menggunakan fungsi khusus
-						await deleteAllSessionData();
-
-						// Destroy the session without logout to force a fresh start
-						await destroy(false);
-
-						// Strip res agar tidak menulis ke response HTTP yang sudah ditutup
-						setTimeout(() => WhatsappService.createSession(getRecoveryOptions()), 3000);
-						return;
-					} catch (e: Error | unknown) {
-						const recoveryError = e instanceof Error ? e.message : String(e);
-						logger.error(
-							{ session: sessionId, error: recoveryError },
-							"Error handling Bad MAC error in connection update",
-						);
-						return;
-					}
-				}
-			}
-
 			if (connection === "open") {
 				WhatsappService.updateWaConnection(
 					sessionId,
@@ -381,7 +347,6 @@ class WhatsappService {
 			handleConnectionUpdate();
 		});
 
-		// Handle Bad MAC errors with automatic session recovery
 		if (readIncomingMessages) {
 			socket.ev.on("messages.upsert", async (m) => {
 				for (const message of m.messages) {
@@ -391,29 +356,6 @@ class WhatsappService {
 						await socket.readMessages([message.key]);
 					} catch (error: Error | unknown) {
 						const errorMessage = error instanceof Error ? error.message : String(error);
-						if (errorMessage.includes("Bad MAC")) {
-							logger.error(
-								{ session: sessionId, error: errorMessage },
-								"Bad MAC error in message read - deleting session from database",
-							);
-							try {
-								// Hapus semua data session terkait menggunakan fungsi khusus
-								await deleteAllSessionData();
-
-								// Hapus session dari memory
-								await destroy(false);
-
-								// Coba buat session baru dengan delay, strip res yang sudah ditutup
-								setTimeout(() => WhatsappService.createSession(getRecoveryOptions()), 2000);
-								return;
-							} catch (e: Error | unknown) {
-								const recoveryError = e instanceof Error ? e.message : String(e);
-								logger.error(
-									{ session: sessionId, error: recoveryError },
-									"Error handling Bad MAC error in message read",
-								);
-							}
-						}
 						logger.error(
 							{ session: sessionId, error: errorMessage },
 							"Error reading message",

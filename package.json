@@ -47,7 +47,7 @@
 		"@hapi/boom": "^10.0.1",
 		"@prisma/client": "^6.19.3",
 		"axios": "^1.21.1",
-		"baileys": "7.0.0-rc14",
+		"baileys": "7.1.1",
 		"cors": "^2.8.6",
 		"dotenv": "^16.6.1",
 		"express": "^4.22.3",
@@ -87,7 +87,7 @@
 		"typescript": "^5.9.3"
 	},
 	"engines": {
-		"node": ">=18.19.0"
+		"node": ">=20.0.0"
 	},
 	"files": [
 		"dist/",

@@ -24,7 +24,6 @@ const withRowLock = async <T>(key: string, fn: () => Promise<T>): Promise<T> => 
 export async function useSession(sessionId: string): Promise<{
 	state: AuthenticationState;
 	saveCreds: () => Promise<void>;
-	deleteAllSessionData: () => Promise<void>;
 }> {
 	const model = prisma.session;
 
@@ -101,31 +100,6 @@ export async function useSession(sessionId: string): Promise<{
 		});
 	};
 
-	// Fungsi khusus untuk menghapus semua data session terkait saat terjadi Bad MAC error
-	const deleteAllSessionData = async (): Promise<void> => {
-		try {
-			logger.warn({ sessionId }, "Deleting all session data due to Bad MAC error");
-
-			// Hapus semua data session terkait dari berbagai tabel
-			await Promise.all([
-				prisma.chat.deleteMany({ where: { sessionId } }),
-				prisma.contact.deleteMany({ where: { sessionId } }),
-				prisma.message.deleteMany({ where: { sessionId } }),
-				prisma.groupMetadata.deleteMany({ where: { sessionId } }),
-				prisma.session.deleteMany({ where: { sessionId } }),
-			]);
-
-			logger.info(
-				{ sessionId },
-				"All session data successfully deleted due to Bad MAC error",
-			);
-		} catch (error: Error | unknown) {
-			const errorMessage = error instanceof Error ? error.message : String(error);
-			logger.error({ sessionId, error: errorMessage }, "Failed to delete all session data");
-			throw error;
-		}
-	};
-
 	const creds: AuthenticationCreds = (await read("creds")) || initAuthCreds();
 
 	return {
@@ -150,15 +124,6 @@ export async function useSession(sessionId: string): Promise<{
 							} catch (error: Error | unknown) {
 								const errorMessage =
 									error instanceof Error ? error.message : String(error);
-								// Jika terjadi Bad MAC error saat membaca data, hapus semua session
-								if (errorMessage.includes("Bad MAC")) {
-									logger.error(
-										{ sessionId, id, error: errorMessage },
-										"Bad MAC error detected during key read - deleting all session data",
-									);
-									await deleteAllSessionData();
-									throw new Error(`Bad MAC error detected: ${errorMessage}`);
-								}
 								logger.warn(
 									{ sessionId, id, error: errorMessage },
 									"Error reading session key",
@@ -182,15 +147,6 @@ export async function useSession(sessionId: string): Promise<{
 							} catch (error: Error | unknown) {
 								const errorMessage =
 									error instanceof Error ? error.message : String(error);
-								// Jika terjadi Bad MAC error saat menulis data, hapus semua session
-								if (errorMessage.includes("Bad MAC")) {
-									logger.error(
-										{ sessionId, id, error: errorMessage },
-										"Bad MAC error detected during key write - deleting all session data",
-									);
-									await deleteAllSessionData();
-									throw new Error(`Bad MAC error detected: ${errorMessage}`);
-								}
 								logger.warn(
 									{ sessionId, id, error: errorMessage },
 									"Error writing session key",
@@ -208,6 +164,5 @@ export async function useSession(sessionId: string): Promise<{
 				logger.error({ sessionId, err: e }, "saveCreds failed");
 			}
 		},
-		deleteAllSessionData,
 	};
 }

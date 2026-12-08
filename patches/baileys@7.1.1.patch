@@ -1,0 +1,22 @@
+diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
+--- a/lib/Socket/messages-send.js
++++ b/lib/Socket/messages-send.js
+@@ -230,15 +230,15 @@
+             if (lidResults.length > 0) {
+                 logger.trace('Storing LID maps from device call');
+                 await signalRepository.lidMapping.storeLIDPNMappings(lidResults.map(a => ({ lid: a.lid, pn: a.id })));
+-                // Force-refresh sessions for newly mapped LIDs to align identity addressing
++                // Device lookups also return existing mappings, so only fetch missing sessions.
+                 try {
+                     const lids = lidResults.map(a => a.lid);
+                     if (lids.length) {
+-                        await assertSessions(lids, true);
++                        await assertSessions(lids);
+                     }
+                 }
+                 catch (e) {
+-                    logger.warn({ e, count: lidResults.length }, 'failed to assert sessions for newly mapped LIDs');
++                    logger.warn({ e, count: lidResults.length }, 'failed to assert sessions for mapped LIDs');
+                 }
+             }
+             const extracted = extractDeviceJids(result?.list, authState.creds.me.id, authState.creds.me.lid, ignoreZeroDevices);

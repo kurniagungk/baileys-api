@@ -6,3 +6,7 @@ allowBuilds:
   prisma: true
   protobufjs: true
   sharp: true
+patchedDependencies:
+  baileys@7.1.1: patches/baileys@7.1.1.patch
+overrides:
+  'baileys@7.1.1>protococktail': 2.1057646942.0

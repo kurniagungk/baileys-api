@@ -12,7 +12,8 @@ Project continued from [@ookamiiixd/baileys-api](https://github.com/ookamiiixd/b
 
 ## Requirements
 
--   NodeJS version 18.19.0 or higher (Recommended version 20 and above)
+-   Node.js version 20 or higher
+-   pnpm 10 to install dependencies and apply the Baileys patch from this repository
 -   Prisma [supported databases](https://www.prisma.io/docs/reference/database-reference/supported-databases). Tested on MySQL and PostgreSQL
 
 ## Installation
@@ -22,7 +23,7 @@ Project continued from [@ookamiiixd/baileys-api](https://github.com/ookamiiixd/b
 3. Install the dependencies
 
 ```sh
-npm install
+pnpm install --frozen-lockfile
 ```
 
 4. Build the project using the `build` script
