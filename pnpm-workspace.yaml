@@ -6,7 +6,10 @@ allowBuilds:
   prisma: true
   protobufjs: true
   sharp: true
+minimumReleaseAgeExclude:
+  - baileys-core@0.6.1
+  - baileys@7.2.0
+  - libsignal@7.0.1
+  - protococktail@3.1057788672.0
 patchedDependencies:
-  baileys@7.1.1: patches/baileys@7.1.1.patch
-overrides:
-  'baileys@7.1.1>protococktail': 2.1057646942.0
+  baileys@7.2.0: patches/baileys@7.2.0.patch

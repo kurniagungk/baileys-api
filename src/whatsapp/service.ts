@@ -268,9 +268,17 @@ class WhatsappService {
 			logger,
 			shouldIgnoreJid: (jid) => isJidBroadcast(jid),
 			getMessage: async (key) => {
+				if (!key.remoteJid || !key.id) return undefined;
+
 				const data = await prisma.message.findFirst({
-					where: { remoteJid: key.remoteJid!, id: key.id!, sessionId },
+					where: { remoteJid: key.remoteJid, id: key.id, sessionId },
+					select: { key: true, message: true },
 				});
+				const storedKey = data?.key as proto.IMessageKey | undefined;
+				if (!storedKey || (storedKey.fromMe === true) !== (key.fromMe === true)) {
+					return undefined;
+				}
+
 				return (data?.message || undefined) as proto.IMessage | undefined;
 			},
 		});

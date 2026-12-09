@@ -14,7 +14,7 @@ const withRowLock = async <T>(key: string, fn: () => Promise<T>): Promise<T> => 
 	const prev = rowLocks.get(key) ?? Promise.resolve();
 	const next = prev.then(fn, fn);
 	let tail: Promise<unknown>;
-	tail = next.finally(() => {
+	tail = next.catch(() => {}).finally(() => {
 		if (rowLocks.get(key) === tail) rowLocks.delete(key);
 	});
 	rowLocks.set(key, tail);
@@ -89,11 +89,7 @@ export async function useSession(sessionId: string): Promise<{
 		const lockKey = `${sessionId}:${fixedId}`;
 
 		await withRowLock(lockKey, async () => {
-			try {
-				await model.deleteMany({ where: { sessionId, id: fixedId } });
-			} catch (e) {
-				logger.error(e, "An error occurred during session delete");
-			}
+			await model.deleteMany({ where: { sessionId, id: fixedId } });
 		});
 	};
 
@@ -130,6 +126,14 @@ export async function useSession(sessionId: string): Promise<{
 					);
 					return data;
 				},
+				async *listIds(type) {
+					const prefix = `${type}-`;
+					const rows = await model.findMany({
+						where: { sessionId, id: { startsWith: prefix } },
+						select: { id: true },
+					});
+					for (const { id } of rows) yield id.slice(prefix.length);
+				},
 				set: async (data: any): Promise<void> => {
 					for (const category in data) {
 						for (const id in data[category]) {
@@ -142,6 +146,7 @@ export async function useSession(sessionId: string): Promise<{
 									await del(sId);
 								}
 							} catch (error: Error | unknown) {
+								if (category === "message-secret") throw error;
 								const errorMessage =
 									error instanceof Error ? error.message : String(error);
 								logger.warn(

@@ -1,7 +1,7 @@
 diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
 --- a/lib/Socket/messages-send.js
 +++ b/lib/Socket/messages-send.js
-@@ -230,15 +230,15 @@
+@@ -296,15 +296,15 @@
              if (lidResults.length > 0) {
                  logger.trace('Storing LID maps from device call');
                  await signalRepository.lidMapping.storeLIDPNMappings(lidResults.map(a => ({ lid: a.lid, pn: a.id })));
