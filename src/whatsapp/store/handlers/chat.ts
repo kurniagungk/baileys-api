@@ -34,7 +34,7 @@ export default function chatHandler(sessionId: string, event: BaileysEventEmitte
 
 				logger.info({ chatsAdded }, "Synced chats");
 				emitEvent("chats.set", sessionId, { chats: processedChats });
-			});
+			}, { maxWait: 15_000, timeout: 120_000 });
 		} catch (e: any) {
 			logger.error(e, "An error occured during chats set");
 			emitEvent(
@@ -159,7 +159,7 @@ export default function chatHandler(sessionId: string, event: BaileysEventEmitte
 	const del: BaileysEventHandler<"chats.delete"> = async (ids) => {
 		try {
 			await model.deleteMany({
-				where: { id: { in: ids } },
+				where: { id: { in: ids }, sessionId },
 			});
 			emitEvent("chats.delete", sessionId, { chats: ids });
 		} catch (e: any) {

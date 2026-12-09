@@ -69,14 +69,14 @@ export async function useSession(sessionId: string): Promise<{
 			});
 
 			if (!result) {
-				logger.info({ id }, "Trying to read non existent session data");
+				logger.debug({ id }, "Trying to read non existent session data");
 				return null;
 			}
 
 			return JSON.parse(result.data, BufferJSON.reviver);
 		} catch (e) {
 			if (e instanceof PrismaClientKnownRequestError && e.code === "P2025") {
-				logger.info({ id }, "Trying to read non existent session data");
+				logger.debug({ id }, "Trying to read non existent session data");
 			} else {
 				logger.error(e, "An error occured during session read");
 			}

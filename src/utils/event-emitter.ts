@@ -67,7 +67,7 @@ export async function sendWebhook(
 	const webhookUrl = await getSessionWebhookUrl(sessionId);
 
 	if (!webhookUrl) {
-		logger.warn(`No webhook URL found for session: ${sessionId}`);
+		logger.debug(`No webhook URL found for session: ${sessionId}`);
 		return;
 	}
 

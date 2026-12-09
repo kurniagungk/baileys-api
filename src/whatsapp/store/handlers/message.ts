@@ -5,8 +5,7 @@ import { transformPrisma, logger, emitEvent, resetUnreadCount } from "@/utils";
 import { prisma } from "@/config/database";
 import { Prisma, type Message } from "@prisma/client";
 
-const messageFields = Prisma.dmmf.datamodel.models
-	.find(({ name }) => name === "Message")!.fields;
+const messageFields = Prisma.dmmf.datamodel.models.find(({ name }) => name === "Message")!.fields;
 
 function transformMessage(data: Partial<proto.IWebMessageInfo>): MakeTransformedPrisma<Message> {
 	const transformed = transformPrisma(data);
@@ -22,6 +21,10 @@ function transformMessage(data: Partial<proto.IWebMessageInfo>): MakeTransformed
 
 const getKeyAuthor = (key: WAMessageKey | undefined | null) =>
 	(key?.fromMe ? "me" : key?.participant || key?.remoteJid) || "";
+
+// Default Prisma timeout (5s) terlalu ketat saat banyak sesi menulis bersamaan.
+const txOptions = { maxWait: 15_000, timeout: 30_000 };
+const historyTxOptions = { maxWait: 15_000, timeout: 120_000 };
 
 export default function messageHandler(sessionId: string, event: BaileysEventEmitter) {
 	const model = prisma.message;
@@ -43,7 +46,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 					skipDuplicates: true,
 				});
 				emitEvent("messages.upsert", sessionId, { messages: processedMessages });
-			});
+			}, historyTxOptions);
 			logger.info({ messages: messages.length }, "Synced messages");
 		} catch (e: any) {
 			logger.error(e, "An error occured during messages set");
@@ -112,7 +115,6 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 	};
 
 	const update: BaileysEventHandler<"messages.update"> = async (updates) => {
-	
 		for (const { update, key } of updates) {
 			try {
 				await prisma.$transaction(async (tx) => {
@@ -120,17 +122,26 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 						where: { id: key.id!, remoteJid: key.remoteJid!, sessionId },
 					});
 					if (!prevData) {
-						return logger.info({ update }, "Got update for non existent message");
+						return logger.debug({ update }, "Got update for non existent message");
 					}
 
 					const data = { ...prevData, ...update } as proto.IWebMessageInfo;
-					
+
 					if (!data.key || !data.key.id || !data.key.remoteJid) {
 						return logger.info({ update, key }, "Message key is incomplete");
 					}
-					
-					await tx.message.delete({
+
+					const processedMessage = {
+						...transformMessage(data),
+						id: data.key.id,
+						remoteJid: data.key.remoteJid,
+						sessionId,
+					};
+					// upsert, bukan delete+create: baris bisa terhapus konkuren (P2025).
+					await tx.message.upsert({
 						select: { pkId: true },
+						create: processedMessage,
+						update: transformMessage(data),
 						where: {
 							sessionId_remoteJid_id: {
 								id: data.key.id,
@@ -140,22 +151,11 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 						},
 					});
 
-					const processedMessage = {
-							...transformMessage(data),
-						id: data.key.id,
-						remoteJid: data.key.remoteJid,
-						sessionId,
-					};
-					await tx.message.create({
-						select: { pkId: true },
-						data: processedMessage,
-					});
-
 					// Gunakan utilitas agar tidak duplikat kode
 					await resetUnreadCount(sessionId, data.key.remoteJid, tx.chat);
 
 					emitEvent("messages.update", sessionId, { messages: processedMessage });
-				});
+				}, txOptions);
 			} catch (e: any) {
 				logger.error(e, "An error occured during message update");
 				emitEvent(
@@ -195,7 +195,6 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 	};
 
 	const updateReceipt: BaileysEventHandler<"message-receipt.update"> = async (updates) => {
-		
 		for (const { key, receipt } of updates) {
 			try {
 				await prisma.$transaction(async (tx) => {
@@ -235,7 +234,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 						},
 					});
 					emitEvent("message-receipt.update", sessionId, { message: { key, receipt } });
-				});
+				}, txOptions);
 			} catch (e: any) {
 				logger.error(e, "An error occured during message receipt update");
 				emitEvent(
@@ -282,7 +281,7 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 						},
 					});
 					emitEvent("messages.reaction", sessionId, { message: { key, reaction } });
-				});
+				}, txOptions);
 			} catch (e: any) {
 				logger.error(e, "An error occured during message reaction update");
 				emitEvent(
