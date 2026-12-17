@@ -5,9 +5,10 @@ import { transformPrisma, logger, emitEvent, resetUnreadCount } from "@/utils";
 import { prisma } from "@/config/database";
 import { Prisma, type Message } from "@prisma/client";
 
-const messageFields = Prisma.dmmf.datamodel.models.find(({ name }) => name === "Message")!.fields;
+const messageFields = Prisma.dmmf.datamodel.models
+	.find(({ name }) => name === "Message")!.fields.filter(({ name }) => name !== "pkId");
 
-function transformMessage(data: Partial<proto.IWebMessageInfo>): MakeTransformedPrisma<Message> {
+function transformMessage(data: Partial<proto.IWebMessageInfo>): Omit<MakeTransformedPrisma<Message>, "pkId"> {
 	const transformed = transformPrisma(data);
 	return Object.fromEntries(
 		messageFields
@@ -16,7 +17,7 @@ function transformMessage(data: Partial<proto.IWebMessageInfo>): MakeTransformed
 				const value = transformed[name as keyof typeof transformed];
 				return [name, type === "Json" ? JSON.parse(JSON.stringify(value)) : value];
 			}),
-	) as MakeTransformedPrisma<Message>;
+	) as Omit<MakeTransformedPrisma<Message>, "pkId">;
 }
 
 const getKeyAuthor = (key: WAMessageKey | undefined | null) =>
@@ -116,48 +117,51 @@ export default function messageHandler(sessionId: string, event: BaileysEventEmi
 
 	const update: BaileysEventHandler<"messages.update"> = async (updates) => {
 		for (const { update, key } of updates) {
+			const { id, remoteJid } = key;
+			if (!id || !remoteJid) {
+				logger.info({ key }, "Message key is incomplete");
+				continue;
+			}
 			try {
 				await prisma.$transaction(async (tx) => {
-					const prevData = await tx.message.findFirst({
-						where: { id: key.id!, remoteJid: key.remoteJid!, sessionId },
+					let prevData = await tx.message.findFirst({
+						where: { id, remoteJid, sessionId },
 					});
+					const normalizedJid = jidNormalizedUser(remoteJid);
+					if (!prevData && normalizedJid && normalizedJid !== remoteJid) {
+						prevData = await tx.message.findFirst({
+							where: { id, remoteJid: normalizedJid, sessionId },
+						});
+					}
 					if (!prevData) {
 						return logger.debug({ update }, "Got update for non existent message");
 					}
 
-					const data = { ...prevData, ...update } as proto.IWebMessageInfo;
-
-					if (!data.key || !data.key.id || !data.key.remoteJid) {
-						return logger.info({ update, key }, "Message key is incomplete");
-					}
-
+					const identity = { id: prevData.id, remoteJid: prevData.remoteJid, sessionId };
+					const previousKey = prevData.key as WAMessageKey;
+					// A revoke update can carry the protocol message key rather than the target key.
+					const keyUpdate = update.key?.id && update.key.id !== identity.id ? undefined : update.key;
+					const storedKey = { ...key, ...previousKey, ...keyUpdate, id: identity.id, remoteJid: identity.remoteJid };
+					const data = { ...prevData, ...update, key: storedKey } as proto.IWebMessageInfo;
 					const processedMessage = {
 						...transformMessage(data),
-						id: data.key.id,
-						remoteJid: data.key.remoteJid,
-						sessionId,
+						...identity,
 					};
 					// upsert, bukan delete+create: baris bisa terhapus konkuren (P2025).
-					await tx.message.upsert({
+					const saved = await tx.message.upsert({
 						select: { pkId: true },
 						create: processedMessage,
-						update: transformMessage(data),
-						where: {
-							sessionId_remoteJid_id: {
-								id: data.key.id,
-								remoteJid: data.key.remoteJid,
-								sessionId,
-							},
-						},
+						update: { ...transformMessage(update), ...identity, key: processedMessage.key },
+						where: { sessionId_remoteJid_id: identity },
 					});
 
 					// Gunakan utilitas agar tidak duplikat kode
-					await resetUnreadCount(sessionId, data.key.remoteJid, tx.chat);
+					await resetUnreadCount(sessionId, identity.remoteJid, tx.chat);
 
-					emitEvent("messages.update", sessionId, { messages: processedMessage });
+					emitEvent("messages.update", sessionId, { messages: { ...processedMessage, pkId: saved.pkId } });
 				}, txOptions);
 			} catch (e: any) {
-				logger.error(e, "An error occured during message update");
+				logger.error({ err: e, sessionId, key }, "An error occured during message update");
 				emitEvent(
 					"messages.update",
 					sessionId,
