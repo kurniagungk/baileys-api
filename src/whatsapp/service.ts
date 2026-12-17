@@ -34,6 +34,8 @@ type createSessionOptions = {
 
 class WhatsappService {
 	private static sessions = new Map<string, Session>();
+	private static starting = new Map<string, Promise<void>>();
+	private static deletingSessions = new Set<string>();
 	private static retries = new Map<string, number>();
 	private static SSEQRGenerations = new Map<string, number>();
 
@@ -86,6 +88,43 @@ class WhatsappService {
 	}
 
 	static async createSession(options: createSessionOptions) {
+		const { sessionId, res } = options;
+		if (WhatsappService.starting.has(sessionId) || WhatsappService.deletingSessions.has(sessionId)) {
+			const message = { error: "Session already starting" };
+			if (options.SSE) res?.end(`data: ${JSON.stringify(message)}\n\n`);
+			else res?.status(409).json(message);
+			return false;
+		}
+		const startup = WhatsappService.openSession(options);
+		WhatsappService.starting.set(sessionId, startup);
+		try {
+			await startup;
+			return true;
+		} catch (error) {
+			logger.error({ sessionId, error }, "Failed to start session");
+			if (res && !res.headersSent) res.status(500).json({ error: "Unable to create session" });
+			else if (res && !res.writableEnded) {
+				if (options.SSE) res.write(`data: ${JSON.stringify({ error: "Unable to create session" })}\n\n`);
+				res.end();
+			}
+			return false;
+		} finally {
+			WhatsappService.starting.delete(sessionId);
+		}
+	}
+
+	private static async deleteSessionData(sessionId: string) {
+		await prisma.$transaction([
+			prisma.chat.deleteMany({ where: { sessionId } }),
+			prisma.contact.deleteMany({ where: { sessionId } }),
+			prisma.message.deleteMany({ where: { sessionId } }),
+			prisma.groupMetadata.deleteMany({ where: { sessionId } }),
+			prisma.label.deleteMany({ where: { sessionId } }),
+			prisma.session.deleteMany({ where: { sessionId } }),
+		]);
+	}
+
+	private static async openSession(options: createSessionOptions) {
 		const {
 			sessionId,
 			res,
@@ -101,73 +140,120 @@ class WhatsappService {
 		let connectionState: Partial<ConnectionState> = { connection: "close" };
 		let pairingCodeSent = false;
 		const getRecoveryOptions = () => {
-			const recoveryOptions = { ...options };
+			if (SSE && res && !res.writableEnded) res.end();
+			const recoveryOptions = { ...options, SSE: false };
 			delete recoveryOptions.res;
 			return recoveryOptions;
 		};
 
-		const destroy = async (logout = true) => {
+		let deleting = false;
+		let closed = false;
+		let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+		const isCurrent = () => WhatsappService.sessions.get(sessionId)?.ev === socket.ev;
+
+		const disconnect = async (endResponse = true) => {
+			closed = true;
+			if (reconnectTimer) {
+				clearTimeout(reconnectTimer);
+				reconnectTimer = undefined;
+			}
+			if (endResponse && SSE && res && !res.writableEnded) res.end();
+			store.unlisten();
+			socket.ev.off("creds.update", saveCreds);
 			try {
-				await Promise.all([
-					logout && socket.logout(),
-					prisma.chat.deleteMany({ where: { sessionId } }),
-					prisma.contact.deleteMany({ where: { sessionId } }),
-					prisma.message.deleteMany({ where: { sessionId } }),
-					prisma.groupMetadata.deleteMany({ where: { sessionId } }),
-					prisma.session.deleteMany({ where: { sessionId } }),
-				]);
-				logger.info({ session: sessionId }, "Session destroyed");
-			} catch (e: Error | unknown) {
-				logger.error(e, "An error occurred during session destroy");
+				await socket.end(undefined);
+			} catch (error) {
+				logger.warn({ sessionId, error }, "Failed to end socket");
 			} finally {
-				if (!logout) {
-					try {
-						await socket.end(undefined);
-					} catch (e: Error | unknown) {
-						logger.warn(
-							{ session: sessionId, error: e instanceof Error ? e.message : String(e) },
-							"Failed to end socket during destroy",
-						);
-					}
+				if (isCurrent()) {
+					WhatsappService.sessions.delete(sessionId);
+					WhatsappService.retries.delete(sessionId);
+					WhatsappService.SSEQRGenerations.delete(sessionId);
 				}
-				WhatsappService.sessions.delete(sessionId);
-				WhatsappService.updateWaConnection(sessionId, WAStatus.Disconected);
 			}
 		};
 
-		const handleConnectionClose = () => {
+		const clearSession = async () => {
+			try {
+				await WhatsappService.deleteSessionData(sessionId);
+			} finally {
+				await disconnect();
+			}
+		};
+
+		const destroy = async () => {
+			if (deleting || (closed && !reconnectTimer) || !isCurrent()) {
+				throw new Error("Session unavailable");
+			}
+			deleting = true;
+			if (reconnectTimer) {
+				clearTimeout(reconnectTimer);
+				reconnectTimer = undefined;
+			} else {
+				try {
+					await socket.logout();
+				} catch (error) {
+					deleting = false;
+					if (closed) await handleConnectionClose();
+					throw error;
+				}
+				WhatsappService.updateWaConnection(sessionId, WAStatus.Disconected);
+			}
+			await clearSession();
+		};
+
+		const handleConnectionClose = async () => {
+			closed = true;
+			const startup = WhatsappService.starting.get(sessionId);
+			if (startup) {
+				try {
+					await startup;
+				} catch {
+					return;
+				}
+				if (!isCurrent()) return;
+			}
 			const code = (connectionState.lastDisconnect?.error as Boom)?.output?.statusCode;
 			const restartRequired = code === DisconnectReason.restartRequired;
-
 			WhatsappService.updateWaConnection(sessionId, WAStatus.Disconected);
 
-			if (restartRequired) {
-				WhatsappService.retries.delete(sessionId);
-				setTimeout(() => WhatsappService.createSession(getRecoveryOptions()), 0);
-				return;
-			}
-
-			const doNotReconnect = !WhatsappService.shouldReconnect(sessionId);
-
-			if (code === DisconnectReason.loggedOut || doNotReconnect) {
-				if (res) {
-					!SSE &&
-						!res.headersSent &&
-						res.status(500).json({ error: "Unable to create session" });
-					res.end();
+			if (restartRequired) WhatsappService.retries.delete(sessionId);
+			if (
+				code === DisconnectReason.loggedOut ||
+				code === DisconnectReason.connectionReplaced ||
+				(!restartRequired && !WhatsappService.shouldReconnect(sessionId))
+			) {
+				logger.warn(
+					{ sessionId, code, attempts: WhatsappService.retries.get(sessionId) },
+					"Session disconnected, automatic retries stopped",
+				);
+				if (res && !SSE && !res.headersSent) {
+					res.status(500).json({ error: "Unable to create session" });
 				}
-				destroy(false);
+				if (code === DisconnectReason.loggedOut) {
+					try {
+						await clearSession();
+					} catch (error) {
+						logger.error({ sessionId, error }, "Failed to clear logged-out session");
+					}
+					return;
+				}
+				await disconnect();
 				return;
 			}
 
 			logger.info(
-				{ attempts: WhatsappService.retries.get(sessionId) ?? 1, sessionId },
+				{ attempts: WhatsappService.retries.get(sessionId) ?? 0, sessionId, code },
 				"Reconnecting...",
 			);
-			setTimeout(
-				() => WhatsappService.createSession(getRecoveryOptions()),
-				env.RECONNECT_INTERVAL,
-			);
+			const recovery = getRecoveryOptions();
+			reconnectTimer = setTimeout(async () => {
+				reconnectTimer = undefined;
+				if (isCurrent() && !deleting) {
+					const started = await WhatsappService.createSession(recovery);
+					if (!started && isCurrent() && !deleting) await disconnect();
+				}
+			}, restartRequired ? 0 : env.RECONNECT_INTERVAL);
 		};
 
 		const handleNormalConnectionUpdate = async () => {
@@ -191,7 +277,7 @@ class WhatsappService {
 						res.status(500).json({ error: "Unable to generate QR" });
 					}
 				}
-				destroy();
+				await disconnect();
 			}
 		};
 
@@ -218,6 +304,7 @@ class WhatsappService {
 				}
 			}
 
+			if (closed || deleting || !isCurrent()) return;
 			const currentGenerations = WhatsappService.SSEQRGenerations.get(sessionId) ?? 0;
 			if (
 				!res ||
@@ -225,7 +312,7 @@ class WhatsappService {
 				(qr && currentGenerations >= (env.SSE_MAX_QR_GENERATION ?? 5))
 			) {
 				res && !res.writableEnded && res.end();
-				destroy();
+				await disconnect();
 				return;
 			}
 
@@ -313,7 +400,7 @@ class WhatsappService {
 						error: "phoneNumber is required when pairingCode is true",
 					});
 				}
-				await destroy(false);
+				await disconnect();
 				return;
 			}
 			try {
@@ -330,11 +417,19 @@ class WhatsappService {
 				if (res && !res.headersSent) {
 					res.status(500).json({ error: "Unable to generate pairing code" });
 				}
-				await destroy(false);
+				await disconnect();
 			}
 		};
 
 		socket.ev.on("connection.update", async (update) => {
+			if (closed || !isCurrent()) return;
+			if (deleting) {
+				if (update.connection === "close") {
+					connectionState = update;
+					closed = true;
+				}
+				return;
+			}
 			connectionState = update;
 			const { connection } = update;
 
@@ -346,12 +441,12 @@ class WhatsappService {
 				WhatsappService.retries.delete(sessionId);
 				WhatsappService.SSEQRGenerations.delete(sessionId);
 			}
-			if (connection === "close") handleConnectionClose();
+			if (connection === "close") return handleConnectionClose();
 			if (connection === "connecting")
 				WhatsappService.updateWaConnection(sessionId, WAStatus.PullingWAData);
 
 			await requestPairingCodeIfNeeded(update);
-			handleConnectionUpdate();
+			if (!closed && !deleting && isCurrent()) await handleConnectionUpdate();
 		});
 
 		if (readIncomingMessages) {
@@ -372,19 +467,24 @@ class WhatsappService {
 			});
 		}
 
-		await prisma.session.upsert({
-			create: {
-				id: configID,
-				sessionId,
-				webhookUrl: webhookUrl ?? null,
-				data: JSON.stringify({ readIncomingMessages, ...socketConfig }),
-			},
-			update: {
-				...(webhookUrl !== undefined ? { webhookUrl } : {}),
-				data: JSON.stringify({ readIncomingMessages, ...socketConfig }),
-			},
-			where: { sessionId_id: { id: configID, sessionId } },
-		});
+		try {
+			await prisma.session.upsert({
+				create: {
+					id: configID,
+					sessionId,
+					webhookUrl: webhookUrl ?? null,
+					data: JSON.stringify({ readIncomingMessages, ...socketConfig }),
+				},
+				update: {
+					...(webhookUrl !== undefined ? { webhookUrl } : {}),
+					data: JSON.stringify({ readIncomingMessages, ...socketConfig }),
+				},
+				where: { sessionId_id: { id: configID, sessionId } },
+			});
+		} catch (error) {
+			await disconnect(false);
+			throw error;
+		}
 	}
 
 	static getSessionStatus(session: Session) {
@@ -410,7 +510,22 @@ class WhatsappService {
 	}
 
 	static async deleteSession(sessionId: string) {
-		WhatsappService.sessions.get(sessionId)?.destroy();
+		if (WhatsappService.starting.has(sessionId) || WhatsappService.deletingSessions.has(sessionId)) {
+			throw new Error("Session unavailable");
+		}
+		WhatsappService.deletingSessions.add(sessionId);
+		try {
+			const session = WhatsappService.sessions.get(sessionId);
+			if (session) await session.destroy();
+			else {
+				const stored = await prisma.session.findFirst({ where: { sessionId }, select: { pkId: true } });
+				if (!stored) return false;
+				await WhatsappService.deleteSessionData(sessionId);
+			}
+			return true;
+		} finally {
+			WhatsappService.deletingSessions.delete(sessionId);
+		}
 	}
 
 	static sessionExists(sessionId: string) {

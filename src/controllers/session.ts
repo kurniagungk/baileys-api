@@ -1,3 +1,4 @@
+import { logger } from "@/utils";
 import WhatsappService from "@/whatsapp/service";
 import type { RequestHandler } from "express";
 
@@ -53,6 +54,14 @@ export const addSSE: RequestHandler = async (req, res) => {
 };
 
 export const del: RequestHandler = async (req, res) => {
-	await WhatsappService.deleteSession(req.params.sessionId);
-	res.status(200).json({ message: "Session deleted" });
+	try {
+		if (!(await WhatsappService.deleteSession(req.params.sessionId))) {
+			res.status(404).json({ error: "Session not found" });
+			return;
+		}
+		res.status(200).json({ message: "Session deleted" });
+	} catch (error) {
+		logger.error({ sessionId: req.params.sessionId, error }, "Session deletion failed");
+		res.status(500).json({ error: "Unable to delete session" });
+	}
 };

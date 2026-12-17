@@ -20,6 +20,6 @@ router.post(
 	session.add,
 );
 router.get("/:sessionId/add-sse", apiKeyValidatorParam, session.addSSE);
-router.delete("/:sessionId", apiKeyValidator, sessionValidator, session.del);
+router.delete("/:sessionId", apiKeyValidator, session.del);
 
 export default router;
